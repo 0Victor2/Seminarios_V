@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simulação de Dispersão de Poluentes — CPU e GPU</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg:#1e1e2e; --panel:#181825; --surface:#313244; --border:#45475a;
+  --text:#cdd6f4; --muted:#a6adc8; --green:#a6e3a1; --blue:#89b4fa;
+  --orange:#fab387; --red:#f38ba8; --yellow:#f9e2af;
+}
+*{box-sizing:border-box}
+body{margin:0;padding:22px;background:var(--bg);color:var(--text);font-family:Segoe UI,Tahoma,sans-serif}
+h1{text-align:center;color:var(--blue);margin:0 0 6px;font-size:25px}
+.subtitle{text-align:center;color:var(--muted);margin:0 0 20px;font-size:13px}
+.main{width:min(1220px,100%);margin:auto;display:grid;grid-template-columns:minmax(290px,370px) minmax(320px,1fr);gap:20px;background:var(--panel);padding:18px;border-radius:12px;box-shadow:0 8px 24px #0006}
+.controls{display:flex;flex-direction:column;gap:12px}
+.group{display:flex;flex-direction:column;gap:5px}
+label{color:var(--muted);font-size:13px;font-weight:650}
+input,select{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;font-size:14px}
+input[type=range]{padding:0;accent-color:var(--blue)}
+.value{color:var(--orange);font-family:monospace}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.buttons{display:flex;gap:9px}
+button{flex:1;padding:10px;border:0;border-radius:6px;font-weight:700;cursor:pointer;background:var(--green);color:#11111b}
+button.secondary{background:var(--surface);color:var(--text);border:1px solid var(--border)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.panel{background:#11111b;border:1px solid var(--border);border-radius:8px;padding:11px}
+.panel h2{font-size:14px;margin:0 0 8px;color:var(--blue)}
+.metric{display:flex;justify-content:space-between;gap:12px;padding:4px 0;font-size:12px}
+.metric span:last-child{text-align:right;font-family:monospace;color:var(--orange)}
+.status{min-height:22px;color:var(--green);font-size:13px;font-weight:650;line-height:1.4}
+.canvas-wrap{display:flex;flex-direction:column;align-items:center;gap:12px;min-width:0}
+canvas{width:min(100%,600px);height:auto;aspect-ratio:1;background:#001030;border:2px solid var(--border);border-radius:8px;image-rendering:pixelated}
+.player{width:min(100%,600px);background:var(--surface);padding:12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.player-row{display:flex;align-items:center;gap:10px}
+.note{color:var(--muted);font-size:11px;line-height:1.45}
+.status.error{color:var(--red)}
+@media(max-width:850px){body{padding:10px}.main{grid-template-columns:1fr;padding:12px}.canvas-wrap{order:-1}}
+</style>
+</head>
+<body>
+<h1>Simulação da Dispersão de Poluentes</h1>
+<p class="subtitle">Equação de advecção-difusão explícita — JavaScript (CPU) e WebGPU (GPU)</p>
+
+<div class="main">
+<section class="controls">
+  <div class="group">
+    <label for="processor">Processador</label>
+    <select id="processor"><option value="gpu">GPU (WebGPU)</option><option value="cpu">CPU (JavaScript)</option></select>
+  </div>
+  <div class="grid2">
+    <div class="group"><label for="gridSize">Grade N × N</label><input id="gridSize" type="number" min="32" max="2048" step="32" value="256"></div>
+    <div class="group"><label for="maxSteps">Tempo de Simulação</label><input id="maxSteps" type="number" min="1" max="5000" step="50" value="500"></div>
+  </div>
+  <div class="group">
+    <label for="saveEvery">Armazenar um quadro a cada (passos)</label>
+    <input id="saveEvery" type="number" min="1" max="5000" step="1" value="5">
+    <span class="note">O quadro inicial e o último sempre são armazenados. Reduzir a frequência economiza memória sem alterar a simulação.</span>
+  </div>
+  <div class="group"><label for="dZero">Difusividade base D0 (m²/s): <span class="value" id="dZeroVal">1.0</span></label><input id="dZero" type="range" min="0.1" max="5" step="0.1" value="1"></div>
+  <div class="group"><label for="vx">Corrente Vx base (m/s): <span class="value" id="vxVal">0.8</span></label><input id="vx" type="range" min="-2" max="2" step="0.1" value="0.8"></div>
+  <div class="group"><label for="vy">Corrente Vy base (m/s): <span class="value" id="vyVal">0.3</span></label><input id="vy" type="range" min="-2" max="2" step="0.1" value="0.3"></div>
+  <div class="buttons"><button id="runBtn">Executar simulação</button><button id="resetBtn" class="secondary">Limpar</button></div>
+  <div class="status" id="status">Inicializando WebGPU...</div>
+
+  <div class="panel">
+    <h2>Configuração</h2>
+    <div class="metric"><span>Passo temporal dt</span><span id="dtVal">--</span></div>
+    <div class="metric"><span>Células da grade</span><span id="cellsVal">--</span></div>
+    <div class="metric"><span>Quadros armazenados</span><span id="framesVal">--</span></div>
+    <div class="metric"><span>Memória do histórico</span><span id="memoryVal">--</span></div>
+  </div>
+  <div class="panel">
+    <h2>Desempenho</h2>
+    <div class="metric"><span>Processador</span><span id="lastMode">--</span></div>
+    <div class="metric"><span>Tempo de cálculo / execução</span><span id="computeTime">--</span></div>
+    <div class="metric"><span>Tempo de leitura / preparação</span><span id="transferTime">--</span></div>
+    <div class="metric"><span>Tempo total ponta a ponta</span><span id="totalTime">--</span></div>
+    <div class="metric"><span>Speedup (CPU / GPU)</span><span id="speedup">--</span></div>
+    <p class="note">O speedup só é exibido quando CPU e GPU executaram a mesma configuração. O tempo total inclui a preparação e disponibilização do histórico para reprodução.</p>
+  </div>
+</section>
+
+<section class="canvas-wrap">
+  <canvas id="resultCanvas" width="256" height="256"></canvas>
+  <div class="player">
+    <div class="player-row">
+      <button id="playBtn" class="secondary" disabled>▶ Reproduzir</button>
+      <label style="flex:1">Quadro: <span id="frameVal" class="value">0 / 0</span></label>
+    </div>
+    <input id="timelineSlider" type="range" min="0" max="0" value="0" disabled>
+    <div class="note" id="frameInfo">Execute uma simulação para visualizar os resultados.</div>
+  </div>
+</section>
+</div>
+
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+const WORKGROUP_SIZE = 8;
+const UNIFORM_SIZE = 40;
+const DEFAULT_H = 10.0;
+const DEFAULT_K_TEMP = 0.05;
+let UNIFORM_STRIDE = 256;
+let STORAGE_ALIGNMENT = 256;
+const alignTo = (value, alignment) => Math.ceil(value / alignment) * alignment;
+
+let gpuDevice = null;
+let gpuPipeline = null;
+let gpuBindGroupLayout = null;
+let cpuWorker = null;
+let simulationHistory = [];
+let simulationSteps = [];
+let currentFrame = 0;
+let isPlaying = false;
+let animationReqId = null;
+let resultsByMode = { cpu: null, gpu: null };
+let lastConfigKey = null;
+
+const shaderCode = `
+struct Params {
+  grid_size: u32,
+  step: u32,
+  h: f32,
+  dt: f32,
+  D0: f32,
+  k_temp: f32,
+  vx_base: f32,
+  vy_base: f32,
+  save_frame: u32,
+  frame_index: u32,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> grid_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> grid_out: array<f32>;
+@group(0) @binding(3) var<storage, read> grid_fonte: array<f32>;
+@group(0) @binding(4) var<storage, read_write> history_out: array<f32>;
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let j = gid.x;
+  let i = gid.y;
+  let n = params.grid_size;
+  if (i >= n || j >= n) { return; }
+  let idx = i * n + j;
+
+  if (i == 0u || i == n - 1u || j == 0u || j == n - 1u) {
+    grid_out[idx] = 0.0;
+    if (params.save_frame == 1u) { history_out[idx] = 0.0; }
+    return;
+  }
+
+  let T = 15.0 + 10.0 * (f32(i) / f32(n));
+  let D_ij = params.D0 * (1.0 + params.k_temp * T);
+  let step_f = f32(params.step);
+  let vx = params.vx_base + 0.1 * sin(step_f * 0.1);
+  let vy = params.vy_base + 0.1 * cos(step_f * 0.1);
+  let beta_x = (vx * params.dt) / params.h;
+  let beta_y = (vy * params.dt) / params.h;
+
+  let C_ij = grid_in[idx];
+  let C_east = grid_in[idx + 1u];
+  let C_west = grid_in[idx - 1u];
+  let C_north = grid_in[idx - n];
+  let C_south = grid_in[idx + n];
+
+  let alpha = (D_ij * params.dt) / (params.h * params.h);
+  let laplaciano = C_east + C_west + C_north + C_south - 4.0 * C_ij;
+
+  var adv_x: f32;
+  if (vx >= 0.0) { adv_x = C_ij - C_west; }
+  else { adv_x = C_ij - C_east; }
+
+  var adv_y: f32;
+  if (vy >= 0.0) { adv_y = C_ij - C_north; }
+  else { adv_y = C_ij - C_south; }
+
+  let R_ij = grid_fonte[idx];
+  let C_next = max(
+    C_ij + alpha * laplaciano
+    - abs(beta_x) * adv_x
+    - abs(beta_y) * adv_y
+    + R_ij * params.dt,
+    0.0
+  );
+  grid_out[idx] = C_next;
+  if (params.save_frame == 1u) {
+    history_out[idx] = C_next;
+  }
+}`;
+
+const workerSource = `
+self.onmessage = function(event) {
+  const p = event.data;
+  const N = p.N, steps = p.steps, saveEvery = p.saveEvery;
+  const size = N * N;
+  let gridA = new Float32Array(size);
+  let gridB = new Float32Array(size);
+  const source = new Float32Array(size);
+  const center = Math.floor(N / 2);
+  source[center * N + center] = 100.0;
+
+  const history = [gridA.slice()];
+  const savedSteps = [0];
+  const start = performance.now();
+
+  for (let s = 0; s < steps; s++) {
+    const input = (s % 2 === 0) ? gridA : gridB;
+    const output = (s % 2 === 0) ? gridB : gridA;
+
+    const vx = p.vxBase + 0.1 * Math.sin(s * 0.1);
+    const vy = p.vyBase + 0.1 * Math.cos(s * 0.1);
+    const betaX = (vx * p.dt) / p.h;
+    const betaY = (vy * p.dt) / p.h;
+
+    for (let j = 0; j < N; j++) {
+      output[j] = 0.0;
+      output[(N - 1) * N + j] = 0.0;
+    }
+    for (let i = 1; i < N - 1; i++) {
+      output[i * N] = 0.0;
+      output[i * N + N - 1] = 0.0;
+    }
+
+    for (let i = 1; i < N - 1; i++) {
+      const row = i * N;
+      const north = (i - 1) * N;
+      const south = (i + 1) * N;
+      const T = 15.0 + 10.0 * (i / N);
+      const D = p.D0 * (1.0 + p.kTemp * T);
+      const alpha = (D * p.dt) / (p.h * p.h);
+
+      for (let j = 1; j < N - 1; j++) {
+        const idx = row + j;
+        const c = input[idx];
+        const east = input[idx + 1];
+        const west = input[idx - 1];
+        const northValue = input[north + j];
+        const southValue = input[south + j];
+        const lap = east + west + northValue + southValue - 4.0 * c;
+        const advX = (vx >= 0.0) ? (c - west) : (c - east);
+        const advY = (vy >= 0.0) ? (c - northValue) : (c - southValue);
+
+        const next = c + alpha * lap
+          - Math.abs(betaX) * advX
+          - Math.abs(betaY) * advY
+          + source[idx] * p.dt;
+        output[idx] = Math.max(next, 0.0);
+      }
+    }
+
+    const stepNumber = s + 1;
+    if (stepNumber % saveEvery === 0 || stepNumber === steps) {
+      history.push(output.slice());
+      savedSteps.push(stepNumber);
+    }
+  }
+
+  const elapsed = performance.now() - start;
+  const historyBuffers = history.map(frame => frame.buffer);
+  self.postMessage({ elapsed, history: historyBuffers, savedSteps }, historyBuffers);
+};`;
+
+function makeWorker() {
+  const blob = new Blob([workerSource], {type:"text/javascript"});
+  cpuWorker = new Worker(URL.createObjectURL(blob));
+}
+
+function runCPU(config) {
+  return new Promise((resolve, reject) => {
+    const onMessage = event => {
+      cleanup();
+      resolve({
+        computeMs: event.data.elapsed,
+        transferMs: 0,
+        totalMs: event.data.elapsed,
+        history: event.data.history.map(buffer => new Float32Array(buffer)),
+        savedSteps: event.data.savedSteps
+      });
+    };
+    const onError = event => { cleanup(); reject(new Error(event.message || "Falha no Worker da CPU.")); };
+    const cleanup = () => {
+      cpuWorker.removeEventListener("message", onMessage);
+      cpuWorker.removeEventListener("error", onError);
+    };
+    cpuWorker.addEventListener("message", onMessage, {once:true});
+    cpuWorker.addEventListener("error", onError, {once:true});
+    cpuWorker.postMessage(config);
+  });
+}
+
+async function initGPU() {
+  if (!navigator.gpu) throw new Error("WebGPU não está disponível neste navegador.");
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("Nenhum adaptador GPU foi encontrado.");
+
+  const requiredLimits = {
+    maxBufferSize: adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    minUniformBufferOffsetAlignment: adapter.limits.minUniformBufferOffsetAlignment
+  };
+  gpuDevice = await adapter.requestDevice({requiredLimits});
+  UNIFORM_STRIDE = alignTo(UNIFORM_SIZE, adapter.limits.minUniformBufferOffsetAlignment);
+  STORAGE_ALIGNMENT = adapter.limits.minStorageBufferOffsetAlignment;
+
+  const module = gpuDevice.createShaderModule({code:shaderCode});
+  const compilation = await module.getCompilationInfo();
+  const errors = compilation.messages.filter(message => message.type === "error");
+  if (errors.length) throw new Error(errors.map(e => e.message).join("\n"));
+
+  gpuBindGroupLayout = gpuDevice.createBindGroupLayout({entries:[
+    {binding:0, visibility:GPUShaderStage.COMPUTE,
+      buffer:{type:"uniform", hasDynamicOffset:true, minBindingSize:UNIFORM_SIZE}},
+    {binding:1, visibility:GPUShaderStage.COMPUTE, buffer:{type:"read-only-storage"}},
+    {binding:2, visibility:GPUShaderStage.COMPUTE, buffer:{type:"storage"}},
+    {binding:3, visibility:GPUShaderStage.COMPUTE, buffer:{type:"read-only-storage"}},
+    {binding:4, visibility:GPUShaderStage.COMPUTE,
+      buffer:{type:"storage", hasDynamicOffset:true}}
+  ]});
+  const layout = gpuDevice.createPipelineLayout({bindGroupLayouts:[gpuBindGroupLayout]});
+  gpuPipeline = gpuDevice.createComputePipeline({
+    layout, compute:{module, entryPoint:"main"}
+  });
+}
+
+function readConfig() {
+  const N = Number.parseInt($("gridSize").value,10);
+  const steps = Number.parseInt($("maxSteps").value,10);
+  const saveEvery = Number.parseInt($("saveEvery").value,10);
+  if (!Number.isInteger(N) || N < 32 || N > 2048 || N % 8 !== 0)
+    throw new Error("N deve estar entre 32 e 2048 e ser múltiplo de 8.");
+  if (!Number.isInteger(steps) || steps < 1 || steps > 86400)
+    throw new Error("Os passos devem estar entre 1 e 86400.");
+  if (!Number.isInteger(saveEvery) || saveEvery < 1 || saveEvery > steps)
+    throw new Error("O intervalo de armazenamento deve estar entre 1 e o número de passos.");
+
+  const h = DEFAULT_H;
+  const D0 = Number($("dZero").value);
+  const kTemp = DEFAULT_K_TEMP;
+  const vxBase = Number($("vx").value);
+  const vyBase = Number($("vy").value);
+  const Dmax = D0 * (1 + kTemp * 25);
+  const vxMax = Math.abs(vxBase) + 0.1;
+  const vyMax = Math.abs(vyBase) + 0.1;
+  const dt = 0.8 * h * h / (4 * Dmax + h * (vxMax + vyMax));
+
+  const frameCount = 1 + Math.ceil(steps / saveEvery);
+  const memoryBytes = frameCount * N * N * Float32Array.BYTES_PER_ELEMENT;
+  $("dtVal").textContent = dt.toExponential(3) + " s";
+  $("cellsVal").textContent = (N*N).toLocaleString("pt-BR");
+  $("framesVal").textContent = frameCount.toLocaleString("pt-BR");
+  $("memoryVal").textContent = formatBytes(memoryBytes);
+
+  return {N, steps, saveEvery, h, D0, kTemp, vxBase, vyBase, dt};
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  const units = ["KB","MB","GB","TB"];
+  let value = bytes / 1024, unit = 0;
+  while (value >= 1024 && unit < units.length-1) { value /= 1024; unit++; }
+  return value.toFixed(2) + " " + units[unit];
+}
+
+function configKey(c) {
+  return [c.N,c.steps,c.saveEvery,c.h,c.D0,c.kTemp,c.vxBase,c.vyBase,c.dt].join("|");
+}
+
+function makeParamsBuffer(config, savedStepSet) {
+  const {steps,N,h,dt,D0,kTemp,vxBase,vyBase} = config;
+  const data = new ArrayBuffer(UNIFORM_STRIDE * steps);
+  const view = new DataView(data);
+  let frameIndex = 0;
+  const frameIndexByStep = new Map();
+  for (let s=0; s<steps; s++) {
+    const stepNumber = s+1;
+    const save = savedStepSet.has(stepNumber);
+    if (save) frameIndexByStep.set(s, ++frameIndex);
+    const offset = s * UNIFORM_STRIDE;
+    view.setUint32(offset+0,N,true);
+    view.setUint32(offset+4,s,true);
+    view.setFloat32(offset+8,h,true);
+    view.setFloat32(offset+12,dt,true);
+    view.setFloat32(offset+16,D0,true);
+    view.setFloat32(offset+20,kTemp,true);
+    view.setFloat32(offset+24,vxBase,true);
+    view.setFloat32(offset+28,vyBase,true);
+    view.setUint32(offset+32,save ? 1 : 0,true);
+    view.setUint32(offset+36,save ? frameIndex : 0,true);
+  }
+  return {data, frameIndexByStep};
+}
+
+async function runGPU(config) {
+  const {N,steps,saveEvery} = config;
+  const cellCount = N*N;
+  const byteLength = cellCount * 4;
+  const savedSteps = [0];
+  for (let s=saveEvery; s<steps; s+=saveEvery) savedSteps.push(s);
+  if (savedSteps[savedSteps.length-1] !== steps) savedSteps.push(steps);
+  const frameCount = savedSteps.length;
+  const historyStride = alignTo(byteLength, STORAGE_ALIGNMENT);
+  const historyBytes = historyStride * frameCount;
+  const maxStorage = gpuDevice.limits.maxStorageBufferBindingSize;
+  const maxBuffer = gpuDevice.limits.maxBufferSize;
+  if (byteLength > maxStorage) throw new Error("Uma matriz excede maxStorageBufferBindingSize da GPU.");
+  if (historyBytes > maxBuffer) throw new Error("Histórico excede maxBufferSize da GPU. Aumente o intervalo de armazenamento.");
+  if (UNIFORM_STRIDE * steps > maxBuffer) throw new Error("Buffer de parâmetros excede maxBufferSize da GPU.");
+
+  const storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+  const gridA = gpuDevice.createBuffer({size:byteLength,usage:storageUsage});
+  const gridB = gpuDevice.createBuffer({size:byteLength,usage:storageUsage});
+  const sourceBuffer = gpuDevice.createBuffer({size:byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+  const paramsBuffer = gpuDevice.createBuffer({size:UNIFORM_STRIDE*steps,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const historyBuffer = gpuDevice.createBuffer({size:historyBytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
+  const readback = gpuDevice.createBuffer({size:historyBytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+
+  try {
+    const zero = new Float32Array(cellCount);
+    const source = new Float32Array(cellCount);
+    const center = Math.floor(N / 2);
+    source[center * N + center] = 100.0;
+    gpuDevice.queue.writeBuffer(gridA,0,zero);
+    gpuDevice.queue.writeBuffer(gridB,0,zero);
+    gpuDevice.queue.writeBuffer(sourceBuffer,0,source);
+    gpuDevice.queue.writeBuffer(historyBuffer,0,zero);
+
+    const savedSet = new Set(savedSteps.slice(1));
+    const {data:paramsData} = makeParamsBuffer(config,savedSet);
+    gpuDevice.queue.writeBuffer(paramsBuffer,0,paramsData);
+
+    const createGroup = input => gpuDevice.createBindGroup({
+      layout:gpuBindGroupLayout,
+      entries:[
+        {binding:0,resource:{buffer:paramsBuffer,offset:0,size:UNIFORM_SIZE}},
+        {binding:1,resource:{buffer:input}},
+        {binding:2,resource:{buffer:input===gridA?gridB:gridA}},
+        {binding:3,resource:{buffer:sourceBuffer}},
+        {binding:4,resource:{buffer:historyBuffer,offset:0,size:byteLength}}
+      ]
+    });
+    const groupA = createGroup(gridA);
+    const groupB = createGroup(gridB);
+
+    const start = performance.now();
+    const encoder = gpuDevice.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(gpuPipeline);
+    const workgroups = Math.ceil(N/WORKGROUP_SIZE);
+
+    for (let s=0; s<steps; s++) {
+      const group = (s%2===0) ? groupA : groupB;
+      const saved = savedSteps.indexOf(s+1);
+      const historyOffset = saved >= 0 ? saved*historyStride : 0;
+      pass.setBindGroup(0,group,[s*UNIFORM_STRIDE,historyOffset]);
+      pass.dispatchWorkgroups(workgroups,workgroups);
+    }
+    pass.end();
+    encoder.copyBufferToBuffer(historyBuffer,0,readback,0,historyBytes);
+    gpuDevice.queue.submit([encoder.finish()]);
+    await gpuDevice.queue.onSubmittedWorkDone();
+    const computeMs = performance.now()-start;
+
+    const transferStart = performance.now();
+    await readback.mapAsync(GPUMapMode.READ);
+    const mapped = readback.getMappedRange();
+    const history = [];
+    for (let f=0; f<frameCount; f++) {
+      const frame = new Float32Array(cellCount);
+      frame.set(new Float32Array(mapped,f*historyStride,cellCount));
+      history.push(frame);
+    }
+    readback.unmap();
+    const transferMs = performance.now()-transferStart;
+
+    return {computeMs,transferMs,totalMs:computeMs+transferMs,history,savedSteps};
+  } finally {
+    gridA.destroy(); gridB.destroy(); sourceBuffer.destroy();
+    paramsBuffer.destroy(); historyBuffer.destroy(); readback.destroy();
+  }
+}
+
+function renderFrame(grid,N) {
+  const canvas=$("resultCanvas");
+  if(canvas.width!==N){canvas.width=N;canvas.height=N;}
+  const ctx=canvas.getContext("2d");
+  const image=ctx.createImageData(N,N);
+  const c0=[0,16,48],c1=[0,128,255],c2=[255,255,0],c3=[255,0,0];
+  const mix=(a,b,t)=>a.map((v,i)=>Math.round(v+(b[i]-v)*t));
+  for(let i=0;i<grid.length;i++){
+    const t=Math.max(0,Math.min(1,grid[i]/100));
+    let color;
+    if(t<0.33) color=mix(c0,c1,t/0.33);
+    else if(t<0.66) color=mix(c1,c2,(t-0.33)/0.33);
+    else color=mix(c2,c3,(t-0.66)/0.34);
+    const k=i*4;
+    image.data[k]=color[0]; image.data[k+1]=color[1]; image.data[k+2]=color[2]; image.data[k+3]=255;
+  }
+  ctx.putImageData(image,0,0);
+}
+
+function setupPlayer(history,savedSteps,N) {
+  stopAnimation();
+  simulationHistory=history;
+  simulationSteps=savedSteps;
+  currentFrame=0;
+  $("timelineSlider").max=history.length-1;
+  $("timelineSlider").value=0;
+  $("timelineSlider").disabled=false;
+  $("playBtn").disabled=false;
+  updatePlayerUI();
+  renderFrame(history[0],N);
+}
+
+function updatePlayerUI() {
+  $("frameVal").textContent=`${currentFrame+1} / ${simulationHistory.length}`;
+  $("timelineSlider").value=currentFrame;
+  $("frameInfo").textContent=`Passo temporal: ${simulationSteps[currentFrame]}`;
+}
+function stopAnimation(){
+  isPlaying=false;
+  $("playBtn").textContent="▶ Reproduzir";
+  if(animationReqId!==null){cancelAnimationFrame(animationReqId);animationReqId=null;}
+}
+function togglePlay(){
+  if(isPlaying){stopAnimation();return;}
+  if(!simulationHistory.length)return;
+  if(currentFrame>=simulationHistory.length-1)currentFrame=0;
+  isPlaying=true;$("playBtn").textContent="⏸ Pausar";
+  animate();
+}
+function animate(){
+  if(!isPlaying)return;
+  const N=simulationHistory[0].length;
+  const side=Math.sqrt(N);
+  renderFrame(simulationHistory[currentFrame],side);
+  updatePlayerUI();
+  if(currentFrame>=simulationHistory.length-1){stopAnimation();return;}
+  currentFrame++;
+  animationReqId=requestAnimationFrame(animate);
+}
+
+function updateComparison() {
+  const cpu=resultsByMode.cpu,gpu=resultsByMode.gpu;
+  const same=cpu&&gpu&&cpu.key===gpu.key;
+  if(!same){
+    $("speedup").textContent="--";
+    return;
+  }
+  $("speedup").textContent=(cpu.result.totalMs/Math.max(gpu.result.totalMs,1e-12)).toFixed(2)+"×";
+}
+
+async function executeSimulation(){
+  stopAnimation();
+  const runBtn=$("runBtn");
+  runBtn.disabled=true;$("resetBtn").disabled=true;$("playBtn").disabled=true;$("timelineSlider").disabled=true;
+  $("status").classList.remove("error");
+  try{
+    const config=readConfig();
+    const key=configKey(config);
+    const mode=$("processor").value;
+    if(mode==="gpu"&&!gpuDevice)throw new Error("GPU indisponível. Selecione CPU ou utilize navegador compatível com WebGPU.");
+    $("status").textContent=`Executando ${mode.toUpperCase()}...`;
+    await new Promise(requestAnimationFrame);
+
+    const result=mode==="cpu"?await runCPU(config):await runGPU(config);
+    resultsByMode[mode]={key,result};
+    lastConfigKey=key;
+
+    $("lastMode").textContent=mode==="cpu"?"CPU (JavaScript)":"GPU (WebGPU)";
+    $("computeTime").textContent=result.computeMs.toFixed(2)+" ms";
+    $("transferTime").textContent=result.transferMs.toFixed(2)+" ms";
+    $("totalTime").textContent=result.totalMs.toFixed(2)+" ms";
+    setupPlayer(result.history,result.savedSteps,config.N);
+    updateComparison();
+    $("status").textContent="Simulação concluída. Histórico pronto para reprodução.";
+  }catch(error){
+    console.error(error);
+    $("status").textContent="Erro: "+error.message;
+    $("status").classList.add("error");
+  }finally{
+    runBtn.disabled=false;$("resetBtn").disabled=false;
+  }
+}
+
+function clearResults(){
+  stopAnimation();simulationHistory=[];simulationSteps=[];
+  $("lastMode").textContent="--";$("computeTime").textContent="--";
+  $("transferTime").textContent="--";$("totalTime").textContent="--";
+  $("frameVal").textContent="0 / 0";$("frameInfo").textContent="Execute uma simulação para visualizar os resultados.";
+  $("playBtn").disabled=true;$("timelineSlider").disabled=true;
+  $("status").textContent="Resultados da visualização limpos.";
+  const canvas=$("resultCanvas"),ctx=canvas.getContext("2d");
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+}
+
+$("timelineSlider").addEventListener("input",e=>{
+  stopAnimation();currentFrame=Number(e.target.value);
+  if(simulationHistory.length){updatePlayerUI();renderFrame(simulationHistory[currentFrame],Math.sqrt(simulationHistory[currentFrame].length));}
+});
+$("playBtn").addEventListener("click",togglePlay);
+$("runBtn").addEventListener("click",executeSimulation);
+$("resetBtn").addEventListener("click",clearResults);
+
+for(const [input,output] of [["dZero","dZeroVal"],["vx","vxVal"],["vy","vyVal"]]){
+  $(input).addEventListener("input",()=>$(output).textContent=Number($(input).value).toFixed(2).replace(/0$/,""));
+}
+
+makeWorker();
+initGPU().then(()=>{
+  $("status").textContent="WebGPU inicializado. Pronto para simular.";
+}).catch(error=>{
+  console.error(error);
+  $("status").textContent=error.message+" O modo CPU continua disponível.";
+  $("processor").value="cpu";
+  $("processor").querySelector('option[value="gpu"]').disabled=true;
+});
+
+window.addEventListener("beforeunload",()=>{
+  if(cpuWorker)cpuWorker.terminate();
+  if(gpuDevice)gpuDevice.destroy();
+});
+</script>
+</body>
+</html>
